@@ -19,6 +19,10 @@ carries on day by day, and progress is kept across reboots.
    `assets\`. They sit next to `SCRANTIC.SCR` in the original install. On the
    original install disk they may be compressed (`RESOURCE.00_`); expand them
    with `expand RESOURCE.00_ RESOURCE.001` and `expand RESOURCE.MA_ RESOURCE.MAP`.
+
+   Johnny Castaway is no longer sold. If you don't have your original copy, the
+   screensaver has been widely preserved by software-archive sites; whether to
+   download it from one is up to you.
 3. In PowerShell, from the repository folder:
 
    ```powershell
