@@ -1,0 +1,177 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e76f617..5c1be97 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -34,6 +34,14 @@ if(EMSCRIPTEN)
+     set(PLATFORM_SOURCES platform_web.c)
+     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Os")
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sASYNCIFY -sALLOW_MEMORY_GROWTH -sSTANDALONE_WASM=0 -sEXIT_RUNTIME")
++    option(JC_WALLPAPER "Build the live-wallpaper variant (no input, single file)" OFF)
++    if(JC_WALLPAPER)
++        add_definitions(-DJC_WALLPAPER)
++        list(APPEND PLATFORM_SOURCES wallpaper_main.c)
++        # One self-contained .js (WebAssembly embedded) so the page also loads
++        # from file:// without a web server; IDBFS keeps story progress.
++        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sSINGLE_FILE=1 -sMODULARIZE=0 -lidbfs.js -sEXPORTED_RUNTIME_METHODS=FS,ccall -sINVOKE_RUN=0 -sEXPORTED_FUNCTIONS=_jc_wallpaper_main -sFORCE_FILESYSTEM=1")
++    endif()
+     set(CMAKE_EXECUTABLE_SUFFIX ".js")
+     add_definitions(-DPLATFORM_WEB)
+ elseif(WIN32)
+diff --git a/config.c b/config.c
+index e2f0fed..3196bc4 100644
+--- a/config.c
++++ b/config.c
+@@ -29,6 +29,10 @@
+ #include "utils.h"
+ #include "config.h"
+ 
++#ifdef PLATFORM_WEB
++#include <emscripten.h>
++#endif
++
+ #define BUFFER_LEN 100
+ 
+ 
+@@ -72,6 +76,11 @@ void cfgFileWrite(struct TConfig *cfg)
+         fprintf(f, "currentDay=%d\n", cfg->currentDay);
+         fprintf(f, "date=%d\n", cfg->date);
+         fclose(f);
++#ifdef PLATFORM_WEB
++        // Flush the story progress to the browser's IndexedDB so the next
++        // run carries on from the same day instead of starting over.
++        EM_ASM( if (Module.jcSaveProgress) Module.jcSaveProgress(); );
++#endif
+     }
+ }
+ 
+diff --git a/platform_web.c b/platform_web.c
+index 24fcde8..abb881f 100644
+--- a/platform_web.c
++++ b/platform_web.c
+@@ -71,8 +71,12 @@ EM_BOOL keyCallback(int eventType, const EmscriptenKeyboardEvent* keyEvent, void
+ int platformInit(void) {
+     startTime = emscripten_get_now();
+     
++#ifndef JC_WALLPAPER
++    // As a wallpaper, input must never reach the engine: any key press
++    // would end the 'screen saver' and stop the wallpaper.
+     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 1, keyCallback);
+     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 1, keyCallback);
++#endif
+     
+     return 0;
+ }
+@@ -121,6 +125,9 @@ void platformShowCursor(int show) {
+ }
+ 
+ void platformToggleFullscreen(PlatformWindow* window) {
++#ifdef JC_WALLPAPER
++    return;  // the wallpaper page handles sizing itself
++#endif
+     if (!window->isFullscreen) {
+         EmscriptenFullscreenStrategy strategy = {
+             .scaleMode = EMSCRIPTEN_FULLSCREEN_SCALE_DEFAULT,
+@@ -134,40 +141,43 @@ void platformToggleFullscreen(PlatformWindow* window) {
+     window->isFullscreen = !window->isFullscreen;
+ }
+ 
+-void platformUpdateWindow(PlatformWindow* window) {
+-    if (!window || !window->surface) return;
+-    
+-    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE ctx = emscripten_webgl_get_current_context();
+-    if (!ctx) {
+-        // Create 2D context
+-        EmscriptenWebGLContextAttributes attrs;
+-        emscripten_webgl_init_context_attributes(&attrs);
+-        ctx = emscripten_webgl_create_context(window->canvasId, &attrs);
+-        emscripten_webgl_make_context_current(ctx);
++// The engine draws 32-bit pixels in B,G,R,x order with x = 0.
++// Canvas ImageData wants R,G,B,A, so swap red/blue and force alpha to
++// 255 (the original loop copied bytes as-is, which left every pixel
++// transparent with red and blue swapped). The ImageData is reused
++// between frames to avoid allocating 1.2 MB per frame.
++EM_JS(void, jcBlitToCanvas, (int w, int h, uint8* ptr, int pitch), {
++    var canvas = Module['canvas'] || document.getElementById('canvas');
++    if (!canvas) return;
++    if (!Module.jcCtx || Module.jcCtx.canvas !== canvas) {
++        Module.jcCtx = canvas.getContext('2d', { alpha: false });
++        Module.jcImg = null;
+     }
+-    
+-    // Draw pixels to canvas using JavaScript
+-    EM_ASM({
+-        var canvas = document.querySelector('#canvas');
+-        if (!canvas) return;
+-        
+-        var ctx = canvas.getContext('2d');
+-        if (!ctx) return;
+-        
+-        var width = $0;
+-        var height = $1;
+-        var pixels = $2;
+-        
+-        var imageData = ctx.createImageData(width, height);
+-        var data = imageData.data;
+-        
+-        // Copy pixel data from WASM memory
+-        for (var i = 0; i < width * height * 4; i++) {
+-            data[i] = HEAPU8[pixels + i];
++    var ctx = Module.jcCtx;
++    if (!ctx) return;
++    if (!Module.jcImg || Module.jcImg.width !== w || Module.jcImg.height !== h) {
++        Module.jcImg = ctx.createImageData(w, h);
++    }
++    var out = Module.jcImg.data;
++    var src = HEAPU8;
++    var o = 0;
++    for (var y = 0; y < h; y++) {
++        var i = ptr + y * pitch;
++        for (var x = 0; x < w; x++, i += 4, o += 4) {
++            out[o]     = src[i + 2];
++            out[o + 1] = src[i + 1];
++            out[o + 2] = src[i];
++            out[o + 3] = 255;
+         }
+-        
+-        ctx.putImageData(imageData, 0, 0);
+-    }, window->surface->width, window->surface->height, window->surface->pixels);
++    }
++    ctx.putImageData(Module.jcImg, 0, 0);
++    if (Module.onFrame) Module.onFrame();
++});
++
++void platformUpdateWindow(PlatformWindow* window) {
++    if (!window || !window->surface) return;
++    jcBlitToCanvas(window->surface->width, window->surface->height,
++                   window->surface->pixels, window->surface->pitch);
+ }
+ 
+ PlatformSurface* platformGetWindowSurface(PlatformWindow* window) {
+diff --git a/wallpaper_main.c b/wallpaper_main.c
+new file mode 100644
+index 0000000..70bfa95
+--- /dev/null
++++ b/wallpaper_main.c
+@@ -0,0 +1,22 @@
++/*
++ *  This file is part of 'Johnny Reborn' (live-wallpaper build).
++ *  License: GPL-3.0-or-later, as the rest of the engine.
++ *
++ *  Entry point the wallpaper page calls once the data files are in place.
++ *  The page starts the engine itself (INVOKE_RUN=0) so it can first load
++ *  RESOURCE.MAP / RESOURCE.001 into the virtual file system.
++ */
++
++#if defined(PLATFORM_WEB) && defined(JC_WALLPAPER)
++
++#include <emscripten.h>
++
++int main(int argc, char **argv);
++
++EMSCRIPTEN_KEEPALIVE int jc_wallpaper_main(void)
++{
++    static char *argv[] = { "jc_reborn", "window", "nosound", 0 };
++    return main(3, argv);
++}
++
++#endif

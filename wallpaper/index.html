@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Johnny Castaway</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000; cursor: none;
+    user-select: none; -webkit-user-select: none;
+  }
+  #edges {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
+  #canvas {
+    position: fixed; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    pointer-events: none;
+  }
+  #canvas.smooth { image-rendering: auto; }
+  #setup {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: #0b3d6b; color: #fff; cursor: default;
+    font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+  }
+  #setup .box { max-width: 560px; padding: 28px 32px; background: rgba(0,0,0,.35); border-radius: 10px; }
+  #setup h1 { margin: 0 0 8px; font-size: 22px; }
+  #setup code { background: rgba(255,255,255,.15); padding: 1px 5px; border-radius: 3px; }
+  #setup label { display: inline-block; margin-top: 14px; padding: 8px 14px; background: #f4c542; color: #222; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  #setup input { display: none; }
+  #setup .err { color: #ffb4a8; margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="edges"></canvas>
+<canvas id="canvas" width="640" height="480"></canvas>
+
+<div id="setup">
+  <div class="box">
+    <h1>Johnny Castaway needs its data files</h1>
+    <div id="setupMsg">
+      This engine contains no artwork. Put <code>RESOURCE.MAP</code> and <code>RESOURCE.001</code>
+      from the original screensaver in the <code>assets</code> folder and run
+      <code>build-wallpaper.ps1</code>, which packs them into this wallpaper.
+      <br><br>To try it in a browser right now, pick the two files instead:
+    </div>
+    <label>Choose RESOURCE.MAP and RESOURCE.001
+      <input id="picker" type="file" multiple>
+    </label>
+    <div class="err" id="setupErr"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------- settings (Lively properties, with safe defaults) ----------
+  var settings = { scaleMode: 0, background: 0, bgColor: '#000000' };
+  try {
+    var saved = JSON.parse(localStorage.getItem('jc-settings') || '{}');
+    for (var k in saved) if (k in settings) settings[k] = saved[k];
+  } catch (e) { /* storage unavailable: use defaults */ }
+
+  function saveSettings() {
+    try { localStorage.setItem('jc-settings', JSON.stringify(settings)); } catch (e) {}
+  }
+
+  // Lively calls this when a setting changes in its customise panel.
+  window.livelyPropertyListener = function (name, val) {
+    if (name in settings) {
+      settings[name] = val;
+      saveSettings();
+      layout();
+      drawEdges(true);
+    }
+  };
+
+  // ---------- layout: sharp integer scaling, fit, or crop-to-fill ----------
+  var SRC_W = 640, SRC_H = 480;
+  var canvas = document.getElementById('canvas');
+  var edges = document.getElementById('edges');
+  var edgeCtx = edges.getContext('2d', { alpha: false });
+  var rect = { x: 0, y: 0, w: SRC_W, h: SRC_H };
+
+  function layout() {
+    var dpr = window.devicePixelRatio || 1;
+    var W = window.innerWidth, H = window.innerHeight;
+    var pw = W * dpr, ph = H * dpr;               // physical pixels
+    var fit = Math.min(pw / SRC_W, ph / SRC_H);
+    var fill = Math.max(pw / SRC_W, ph / SRC_H);
+    var scale;
+    var mode = Number(settings.scaleMode);
+    if (mode === 2) scale = fill;                 // fill the screen, crop the rest
+    else if (mode === 1) scale = fit;             // fit exactly, may blur slightly
+    else scale = fit >= 1 ? Math.floor(fit) : fit; // whole-pixel scaling, crisp
+
+    var cssW = SRC_W * scale / dpr, cssH = SRC_H * scale / dpr;
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    canvas.classList.toggle('smooth', mode === 1 && Math.abs(scale - Math.round(scale)) > 0.01);
+    rect = { x: (W - cssW) / 2, y: (H - cssH) / 2, w: cssW, h: cssH };
+
+    edges.width = Math.max(1, Math.round(pw));
+    edges.height = Math.max(1, Math.round(ph));
+    edges.style.display = mode === 2 ? 'none' : 'block';
+  }
+  window.addEventListener('resize', function () { layout(); drawEdges(true); });
+
+  // Fill the space around the 640x480 picture so a widescreen desktop has no
+  // black bars. The artwork is dithered, so stretching a single edge column
+  // gives harsh stripes; instead each edge row (or column) is averaged over a
+  // band of pixels and softened, then stretched outwards. The result reads as
+  // the sky and sea carrying on to the screen edge.
+  var BAND = 24, SOFT = 6;
+  var stripL = document.createElement('canvas'), stripR = document.createElement('canvas');
+  var stripT = document.createElement('canvas'), stripB = document.createElement('canvas');
+  stripL.width = stripR.width = 1; stripL.height = stripR.height = SRC_H;
+  stripT.height = stripB.height = 1; stripT.width = stripB.width = SRC_W;
+  var srcCtx = null;
+
+  // Average `band` pixels across the strip, then box-blur along it.
+  function makeStrip(img, w, h, vertical, target) {
+    var d = img.data, len = vertical ? h : w, depth = vertical ? w : h;
+    var acc = new Float32Array(len * 3);
+    for (var i = 0; i < len; i++) {
+      var r = 0, g = 0, b = 0;
+      for (var j = 0; j < depth; j++) {
+        var o = vertical ? (i * w + j) * 4 : (j * w + i) * 4;
+        r += d[o]; g += d[o + 1]; b += d[o + 2];
+      }
+      acc[i * 3] = r / depth; acc[i * 3 + 1] = g / depth; acc[i * 3 + 2] = b / depth;
+    }
+    var tctx = target.getContext('2d');
+    var out = tctx.createImageData(target.width, target.height), od = out.data;
+    for (var k = 0; k < len; k++) {
+      var sr = 0, sg = 0, sb = 0, n = 0;
+      for (var m = Math.max(0, k - SOFT); m <= Math.min(len - 1, k + SOFT); m++) {
+        sr += acc[m * 3]; sg += acc[m * 3 + 1]; sb += acc[m * 3 + 2]; n++;
+      }
+      od[k * 4] = sr / n; od[k * 4 + 1] = sg / n; od[k * 4 + 2] = sb / n; od[k * 4 + 3] = 255;
+    }
+    tctx.putImageData(out, 0, 0);
+  }
+
+  var lastEdge = 0;
+  function drawEdges(force) {
+    if (Number(settings.scaleMode) === 2) return;
+    var now = performance.now();
+    if (!force && now - lastEdge < 1000) return;   // once a second is plenty
+    lastEdge = now;
+    var dpr = window.devicePixelRatio || 1;
+    var x = rect.x * dpr, y = rect.y * dpr, w = rect.w * dpr, h = rect.h * dpr;
+    var EW = edges.width, EH = edges.height;
+    if (Number(settings.background) === 1) {
+      edgeCtx.fillStyle = settings.bgColor || '#000';
+      edgeCtx.fillRect(0, 0, EW, EH);
+      return;
+    }
+    if (x <= 0 && y <= 0) return;
+    try {
+      if (!srcCtx) srcCtx = canvas.getContext('2d');
+      if (x > 0) {
+        makeStrip(srcCtx.getImageData(0, 0, BAND, SRC_H), BAND, SRC_H, true, stripL);
+        makeStrip(srcCtx.getImageData(SRC_W - BAND, 0, BAND, SRC_H), BAND, SRC_H, true, stripR);
+      }
+      if (y > 0) {
+        makeStrip(srcCtx.getImageData(0, 0, SRC_W, BAND), SRC_W, BAND, false, stripT);
+        makeStrip(srcCtx.getImageData(0, SRC_H - BAND, SRC_W, BAND), SRC_W, BAND, false, stripB);
+      }
+    } catch (e) { return; }
+    edgeCtx.imageSmoothingEnabled = true;
+    edgeCtx.imageSmoothingQuality = 'high';
+    var xr = Math.floor(x + w), yb = Math.floor(y + h);
+    if (x > 0) {
+      // sides, full height so the corners take the top/bottom of the side strips
+      edgeCtx.drawImage(stripL, 0, 0, 1, SRC_H, 0, y, Math.ceil(x) + 1, h);
+      edgeCtx.drawImage(stripR, 0, 0, 1, SRC_H, xr - 1, y, EW - xr + 1, h);
+    }
+    if (y > 0) {
+      edgeCtx.drawImage(stripT, 0, 0, SRC_W, 1, x, 0, w, Math.ceil(y) + 1);
+      edgeCtx.drawImage(stripB, 0, 0, SRC_W, 1, x, yb - 1, w, EH - yb + 1);
+      // corners from the strip ends
+      edgeCtx.drawImage(stripT, 0, 0, 1, 1, 0, 0, Math.ceil(x) + 1, Math.ceil(y) + 1);
+      edgeCtx.drawImage(stripT, SRC_W - 1, 0, 1, 1, xr - 1, 0, EW - xr + 1, Math.ceil(y) + 1);
+      edgeCtx.drawImage(stripB, 0, 0, 1, 1, 0, yb - 1, Math.ceil(x) + 1, EH - yb + 1);
+      edgeCtx.drawImage(stripB, SRC_W - 1, 0, 1, 1, xr - 1, yb - 1, EW - xr + 1, EH - yb + 1);
+    }
+  }
+
+  layout();
+
+  // ---------- data files ----------
+  var setup = document.getElementById('setup');
+  var setupErr = document.getElementById('setupErr');
+
+  function showSetup(msg) {
+    setup.style.display = 'flex';
+    document.body.style.cursor = 'default';
+    if (msg) setupErr.textContent = msg;
+  }
+
+  function b64ToBytes(b64) {
+    var bin = atob(b64), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  // RESOURCE.MAP names its companion file (normally RESOURCE.001) at byte 6.
+  function resFileNameFromMap(map) {
+    var s = '';
+    for (var i = 6; i < 19 && i < map.length && map[i] !== 0; i++) s += String.fromCharCode(map[i]);
+    return s || 'RESOURCE.001';
+  }
+
+  function loadScript(src) {
+    return new Promise(function (resolve) {
+      var el = document.createElement('script');
+      el.src = src;
+      el.onload = function () { resolve(true); };
+      el.onerror = function () { resolve(false); };
+      document.head.appendChild(el);
+    });
+  }
+
+  // 1) data/jc-data.js written by build-wallpaper.ps1 (works from file://)
+  // 2) data/RESOURCE.MAP + data/RESOURCE.001 next to the page (needs http)
+  // 3) otherwise ask for the files (browser testing only)
+  function findData() {
+    return loadScript('data/jc-data.js').then(function () {
+      var d = window.JC_DATA;
+      if (d && typeof d.map === 'string' && typeof d.res === 'string' && d.map.length) {
+        return { map: b64ToBytes(d.map), res: b64ToBytes(d.res) };
+      }
+      return Promise.all([fetch('data/RESOURCE.MAP'), fetch('data/RESOURCE.001')])
+        .then(function (r) {
+          if (!r[0].ok || !r[1].ok) throw new Error('missing');
+          return Promise.all([r[0].arrayBuffer(), r[1].arrayBuffer()]);
+        })
+        .then(function (b) { return { map: new Uint8Array(b[0]), res: new Uint8Array(b[1]) }; })
+        .catch(function () { return null; });
+    });
+  }
+
+  function fromPicker() {
+    return new Promise(function (resolve) {
+      document.getElementById('picker').addEventListener('change', function (e) {
+        var files = Array.prototype.slice.call(e.target.files);
+        var mapF = files.find(function (f) { return /\.map$/i.test(f.name); });
+        var resF = files.find(function (f) { return /\.001$/i.test(f.name); });
+        if (!mapF || !resF) {
+          setupErr.textContent = 'Please select both RESOURCE.MAP and RESOURCE.001 together.';
+          return;
+        }
+        Promise.all([mapF.arrayBuffer(), resF.arrayBuffer()]).then(function (b) {
+          resolve({ map: new Uint8Array(b[0]), res: new Uint8Array(b[1]) });
+        });
+      });
+    });
+  }
+
+  // ---------- engine ----------
+  var engineReady = new Promise(function (resolve) {
+    window.Module = {
+      canvas: canvas,
+      // The engine is started with "window nosound" (see wallpaper_main.c):
+      // the page does its own sizing, and the web build has no audio output.
+      print: function (t) { console.log('[jc]', t); },
+      printErr: function (t) { console.warn('[jc]', t); if (String(t).trim()) lastError = String(t).trim(); },
+      onRuntimeInitialized: resolve,
+      onFrame: function () { drawEdges(false); },
+      onExit: function (code) { onEngineExit(code); },
+      onAbort: function (what) { onEngineExit('abort: ' + what); }
+    };
+  });
+  var lastError = '';
+
+  function onEngineExit(code) {
+    console.warn('[jc] engine stopped', code, lastError);
+    if (/not found|NULL palette|Fatal error/i.test(lastError)) {
+      showSetup('The engine could not use the data files (' + lastError +
+        '). Check they are RESOURCE.MAP and RESOURCE.001 from Johnny Castaway.');
+      return;
+    }
+    // Anything else: start again shortly so the wallpaper never stays frozen.
+    setTimeout(function () { location.reload(); }, 5000);
+  }
+
+  function mountProgressStore(FS) {
+    // Story progress lives in $HOME/.jc_reborn; keep it in IndexedDB.
+    return new Promise(function (resolve) {
+      try {
+        var home = '/home/web_user';
+        try { FS.mkdirTree(home); } catch (e) {}
+        FS.mount(FS.filesystems.IDBFS, {}, home);
+        FS.syncfs(true, function () { resolve(); });
+      } catch (e) {
+        console.warn('[jc] progress will not be saved:', e);
+        resolve();
+      }
+    });
+  }
+
+  function start(data) {
+    setup.style.display = 'none';
+    document.body.style.cursor = 'none';
+    return engineReady.then(function () {
+      var FS = Module.FS;
+      try { FS.mkdir('/data'); } catch (e) {}
+      FS.writeFile('/data/RESOURCE.MAP', data.map);
+      FS.writeFile('/data/' + resFileNameFromMap(data.map), data.res);
+      return mountProgressStore(FS);
+    }).then(function () {
+      var saving = false;
+      Module.jcSaveProgress = function () {
+        if (saving) return;
+        saving = true;
+        Module.FS.syncfs(false, function () { saving = false; });
+      };
+      FS_chdirRoot();
+      // Runs until the engine exits; ASYNCIFY lets its sleeps yield to the page.
+      try {
+        var run = Module.ccall('jc_wallpaper_main', 'number', [], [], { async: true });
+        if (run && run.catch) run.catch(function () { /* exit is reported via onExit */ });
+      } catch (e) {
+        // exit() during start-up surfaces here as an ExitStatus; onExit
+        // already handled it, so only report genuine failures.
+        if (!(e && (e.name === 'ExitStatus' || 'status' in e))) throw e;
+      }
+    });
+  }
+
+  function FS_chdirRoot() { try { Module.FS.chdir('/'); } catch (e) {} }
+
+  // The engine script must load after window.Module exists.
+  loadScript('jc_reborn.js').then(function (ok) {
+    if (!ok) showSetup('jc_reborn.js is missing from the wallpaper folder.');
+  });
+
+  findData().then(function (data) {
+    if (data) return start(data);
+    showSetup('');
+    return fromPicker().then(start);
+  }).catch(function (e) {
+    showSetup('Could not start: ' + (e && e.message ? e.message : e));
+  });
+})();
+</script>
+</body>
+</html>

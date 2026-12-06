@@ -1,0 +1,14 @@
+# Original Johnny Castaway data: copyrighted, never commit
+assets/*
+!assets/README.txt
+wallpaper/data/jc-data.js
+wallpaper/data/RESOURCE.*
+*.MAP
+*.001
+*.SCR
+*.scr
+
+# Build output
+dist/
+*.zip
+engine/build*/

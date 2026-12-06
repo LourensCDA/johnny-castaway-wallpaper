@@ -1,0 +1,14 @@
+{
+  "AppVersion": "2.0.0.0",
+  "Title": "Johnny Castaway",
+  "Thumbnail": null,
+  "Preview": null,
+  "Desc": "The 1992 Johnny Castaway storytelling screensaver as a live wallpaper, running on the open-source Johnny Reborn engine.",
+  "Author": "LourensCDA",
+  "License": "Engine GPL-3.0 (jc_reborn). Artwork and data (c) Sierra On-Line / Dynamix - personal use only.",
+  "Contact": "https://github.com/LourensCDA/johnny-castaway-wallpaper",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": null,
+  "IsAbsolutePath": false
+}

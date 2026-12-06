@@ -1,0 +1,21 @@
+{
+  "scaleMode": {
+    "type": "dropdown",
+    "value": 0,
+    "text": "Scaling",
+    "help": "Sharp keeps every original pixel square. Fit fills the height exactly. Fill crops to cover the whole screen.",
+    "items": [ "Sharp (whole pixels)", "Fit screen", "Fill screen (crop)" ]
+  },
+  "background": {
+    "type": "dropdown",
+    "value": 0,
+    "text": "Around the picture",
+    "help": "How to fill the space left over on a widescreen monitor.",
+    "items": [ "Extend sky and sea", "Solid colour" ]
+  },
+  "bgColor": {
+    "type": "color",
+    "value": "#000000",
+    "text": "Solid colour"
+  }
+}
