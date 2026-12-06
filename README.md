@@ -8,6 +8,12 @@ compiled to WebAssembly.
 Johnny lives his life on the island exactly as the screensaver did: the story
 carries on day by day, and progress is kept across reboots.
 
+This is a non-commercial fan project, made as a tribute to *Johnny Castaway*
+and to the Dynamix team who created him in 1992. It exists to keep a much-loved
+piece of early PC history running on modern desktops. It is not affiliated
+with or endorsed by Sierra On-Line, Dynamix, Activision or Microsoft, and it
+sells nothing and distributes none of their artwork.
+
 > **You need your own copy of Johnny Castaway.** This repository contains no
 > artwork or game data. The original files (`RESOURCE.MAP` and `RESOURCE.001`)
 > are still copyrighted by Sierra On-Line / Dynamix and are not included.
@@ -106,7 +112,8 @@ Emscripten 3.1.6.
 ## Credits and licence
 
 - *Johnny Castaway* by Dynamix, published by Sierra On-Line as part of the
-  Screen Antics series (1992). All artwork and data belong to their owners.
+  Screen Antics series (1992). All artwork and data belong to their owners;
+  this project is a tribute to their work.
 - Johnny Reborn engine © 2019 Jeremie Guillaume
   ([jno6809/jc_reborn](https://github.com/jno6809/jc_reborn)), with the
   cross-platform and web work in Alexandre Fontoura's (xesf)
